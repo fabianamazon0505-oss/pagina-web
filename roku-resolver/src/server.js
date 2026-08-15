@@ -16,89 +16,148 @@ function valid(v) {
 }
 
 async function apiGet(path, params = {}) {
-  if (!API_KEY) {
-    throw new Error('Falta la variable NSR_API_KEY');
-  }
+  if (!API_KEY) throw new Error('Falta NSR_API_KEY');
 
   const url = new URL(API_BASE + path);
-
   for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== null) {
+    if (value !== undefined && value !== null && value !== '') {
       url.searchParams.set(key, value);
     }
   }
 
   const response = await fetch(url, {
-    headers: {
-      'X-API-Key': API_KEY
-    }
+    headers: { 'X-API-Key': API_KEY }
   });
 
   const text = await response.text();
-
   let data;
-
   try {
     data = JSON.parse(text);
   } catch {
-    throw new Error(
-      `Respuesta inválida de la API: ${text.slice(0, 300)}`
-    );
+    throw new Error(`Respuesta inválida de NSR: ${text.slice(0, 300)}`);
   }
 
   if (!response.ok || data.success === false) {
-    throw new Error(
-      data.error || `API HTTP ${response.status}`
-    );
+    throw new Error(data.error || `NSR HTTP ${response.status}`);
   }
 
   return data;
 }
 
 app.get('/', (_, res) => {
-  res.json({
-    ok: true,
-    service: 'roku-resolver',
-    mode: 'nsrplay-api'
-  });
+  res.json({ ok: true, service: 'roku-resolver', mode: 'nsrplay-api' });
 });
 
 app.get('/health', (_, res) => {
-  res.json({
-    ok: true,
-    apiConfigured: Boolean(API_KEY)
-  });
+  res.json({ ok: true, apiConfigured: Boolean(API_KEY) });
+});
+
+/* Roku -> Railway -> NSR search */
+app.get('/search', async (req, res) => {
+  const q = req.query.q || req.query.s;
+  if (!q) return res.status(400).json({ success: false, error: 'Falta q' });
+
+  try {
+    const data = await apiGet('/content/search', { s: q });
+    res.json(data);
+  } catch (err) {
+    console.error('SEARCH:', err.message);
+    res.status(502).json({ success: false, error: err.message });
+  }
+});
+
+/* Roku -> Railway -> NSR catalog */
+app.get('/catalog', async (req, res) => {
+  try {
+    const data = await apiGet('/content/catalog', {
+      type: req.query.type || 'movie',
+      genre: req.query.genre,
+      page: req.query.page || 1
+    });
+    res.json(data);
+  } catch (err) {
+    console.error('CATALOG:', err.message);
+    res.status(502).json({ success: false, error: err.message });
+  }
+});
+
+/* Roku -> Railway -> NSR genres */
+app.get('/genres', async (_, res) => {
+  try {
+    res.json(await apiGet('/content/genres'));
+  } catch (err) {
+    console.error('GENRES:', err.message);
+    res.status(502).json({ success: false, error: err.message });
+  }
+});
+
+/* Content info, useful for posters/title/year and server metadata */
+app.get('/info/:slug(*)', async (req, res) => {
+  try {
+    const data = await apiGet(`/content/info/${encodeURIComponent(req.params.slug)}`, {
+      type: req.query.type || 'movie',
+      provider: req.query.provider
+    });
+    res.json(data);
+  } catch (err) {
+    console.error('INFO:', err.message);
+    res.status(502).json({ success: false, error: err.message });
+  }
+});
+
+/* Return the available servers without resolving them. */
+app.get('/servers', async (req, res) => {
+  const slug = req.query.slug;
+  if (!slug) return res.status(400).json({ success: false, error: 'Falta slug' });
+
+  try {
+    const data = await apiGet('/content/info/' + encodeURIComponent(slug), {
+      type: req.query.type || 'movie',
+      provider: req.query.provider
+    });
+
+    const info = data.data || {};
+    const servers = Array.isArray(info.servers) ? info.servers : [];
+
+    res.json({
+      success: true,
+      title: info.title,
+      slug,
+      servers: servers.map((s, i) => ({
+        index: i,
+        name: s.name || s.server || `Servidor ${i + 1}`,
+        server: s.server || s.name || `server-${i + 1}`,
+        embedUrl: s.embedUrl || null
+      }))
+    });
+  } catch (err) {
+    console.error('SERVERS:', err.message);
+    res.status(502).json({ success: false, error: err.message });
+  }
 });
 
 /*
-  Resolver por slug.
-
-  Ejemplo:
-  /resolve-slug?slug=20200/the-batman&type=movie
+  Resolve one server by index. If server is omitted, try all servers
+  and use the first one that returns a playUrl.
 */
 app.get('/resolve-slug', async (req, res) => {
   const slug = req.query.slug;
   const type = req.query.type || 'movie';
   const provider = req.query.provider;
+  const requestedIndex =
+    req.query.server === undefined ? null : Number(req.query.server);
 
   if (!slug) {
-    return res.status(400).json({
-      success: false,
-      error: 'Falta slug'
-    });
+    return res.status(400).json({ success: false, error: 'Falta slug' });
   }
 
   try {
-    const info = await apiGet(
+    const infoResponse = await apiGet(
       `/content/info/${encodeURIComponent(slug)}`,
-      {
-        type,
-        provider
-      }
+      { type, provider }
     );
 
-    const data = info.data;
-
+    const data = infoResponse.data;
     if (!data) {
       return res.status(404).json({
         success: false,
@@ -106,7 +165,11 @@ app.get('/resolve-slug', async (req, res) => {
       });
     }
 
-    const servers = data.servers || [];
+    let servers = Array.isArray(data.servers) ? data.servers : [];
+
+    if (requestedIndex !== null && Number.isInteger(requestedIndex)) {
+      servers = servers.filter((_, i) => i === requestedIndex);
+    }
 
     if (!servers.length) {
       return res.status(404).json({
@@ -116,9 +179,7 @@ app.get('/resolve-slug', async (req, res) => {
     }
 
     for (const server of servers) {
-      if (!valid(server.embedUrl)) {
-        continue;
-      }
+      if (!valid(server.embedUrl)) continue;
 
       try {
         const resolved = await apiGet('/content/resolve', {
@@ -126,40 +187,31 @@ app.get('/resolve-slug', async (req, res) => {
         });
 
         const result = resolved.data;
-
         if (result && result.playUrl) {
           return res.json({
             success: true,
             title: data.title,
+            year: data.year || data.releaseYear || null,
             type: data.type,
             provider: data.provider,
-            server: server.name,
-            embedUrl: server.embedUrl,
-            url: result.playUrl,
+            server: server.name || server.server,
+            serverIndex: data.servers.indexOf(server),
             playUrl: result.playUrl,
             typeUrl: 'hls'
           });
         }
       } catch (err) {
-        console.log(
-          `No se pudo resolver ${server.name}: ${err.message}`
-        );
+        console.log(`No se pudo resolver ${server.name || server.server}: ${err.message}`);
       }
     }
 
-    return res.status(404).json({
+    res.status(404).json({
       success: false,
-      error: 'No se pudo resolver ningún servidor',
-      servers: servers.map((s) => ({
-        name: s.name,
-        server: s.server
-      }))
+      error: 'No se pudo resolver el servidor seleccionado'
     });
-
   } catch (err) {
-    console.error(err);
-
-    return res.status(502).json({
+    console.error('RESOLVE:', err.message);
+    res.status(502).json({
       success: false,
       error: 'Error consultando la API',
       detail: err.message
@@ -167,27 +219,14 @@ app.get('/resolve-slug', async (req, res) => {
   }
 });
 
-/*
-  Resolver directamente un embed.
-
-  Ejemplo:
-  /resolve?url=https://goodstream.uno/video/embed/...
-*/
 app.get('/resolve', async (req, res) => {
   const target = req.query.url;
-
   if (!valid(target)) {
-    return res.status(400).json({
-      success: false,
-      error: 'URL inválida'
-    });
+    return res.status(400).json({ success: false, error: 'URL inválida' });
   }
 
   try {
-    const result = await apiGet('/content/resolve', {
-      url: target
-    });
-
+    const result = await apiGet('/content/resolve', { url: target });
     const data = result.data;
 
     if (!data || !data.playUrl) {
@@ -197,18 +236,15 @@ app.get('/resolve', async (req, res) => {
       });
     }
 
-    return res.json({
+    res.json({
       success: true,
       embedUrl: data.embedUrl,
-      url: data.playUrl,
       playUrl: data.playUrl,
       type: 'hls'
     });
-
   } catch (err) {
-    console.error(err);
-
-    return res.status(502).json({
+    console.error('RESOLVE DIRECT:', err.message);
+    res.status(502).json({
       success: false,
       error: 'No se pudo resolver la fuente',
       detail: err.message

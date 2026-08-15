@@ -16,9 +16,12 @@ function valid(v) {
 }
 
 async function apiGet(path, params = {}) {
-  if (!API_KEY) throw new Error('Falta NSR_API_KEY');
+  if (!API_KEY) {
+    throw new Error('Falta NSR_API_KEY');
+  }
 
   const url = new URL(API_BASE + path);
+
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== '') {
       url.searchParams.set(key, value);
@@ -26,47 +29,96 @@ async function apiGet(path, params = {}) {
   }
 
   const response = await fetch(url, {
-    headers: { 'X-API-Key': API_KEY }
+    headers: {
+      'X-API-Key': API_KEY
+    }
   });
 
   const text = await response.text();
+
   let data;
+
   try {
     data = JSON.parse(text);
   } catch {
-    throw new Error(`Respuesta inválida de NSR: ${text.slice(0, 300)}`);
+    throw new Error(
+      `Respuesta inválida de NSR: ${text.slice(0, 300)}`
+    );
   }
 
   if (!response.ok || data.success === false) {
-    throw new Error(data.error || `NSR HTTP ${response.status}`);
+    throw new Error(
+      data.error || `NSR HTTP ${response.status}`
+    );
   }
 
   return data;
 }
 
+
+/* =========================
+   ROOT
+========================= */
+
 app.get('/', (_, res) => {
-  res.json({ ok: true, service: 'roku-resolver', mode: 'nsrplay-api' });
+  res.json({
+    ok: true,
+    service: 'roku-resolver',
+    mode: 'nsrplay-api'
+  });
 });
+
+
+/* =========================
+   HEALTH
+========================= */
 
 app.get('/health', (_, res) => {
-  res.json({ ok: true, apiConfigured: Boolean(API_KEY) });
+  res.json({
+    ok: true,
+    apiConfigured: Boolean(API_KEY)
+  });
 });
 
-/* Roku -> Railway -> NSR search */
+
+/* =========================
+   SEARCH
+   /search?q=batman
+========================= */
+
 app.get('/search', async (req, res) => {
   const q = req.query.q || req.query.s;
-  if (!q) return res.status(400).json({ success: false, error: 'Falta q' });
+
+  if (!q) {
+    return res.status(400).json({
+      success: false,
+      error: 'Falta q'
+    });
+  }
 
   try {
-    const data = await apiGet('/content/search', { s: q });
+    const data = await apiGet('/content/search', {
+      s: q
+    });
+
     res.json(data);
+
   } catch (err) {
     console.error('SEARCH:', err.message);
-    res.status(502).json({ success: false, error: err.message });
+
+    res.status(502).json({
+      success: false,
+      error: err.message
+    });
   }
 });
 
-/* Roku -> Railway -> NSR catalog */
+
+/* =========================
+   CATALOG
+   /catalog?type=movie&page=1
+========================= */
+
 app.get('/catalog', async (req, res) => {
   try {
     const data = await apiGet('/content/catalog', {
@@ -74,90 +126,193 @@ app.get('/catalog', async (req, res) => {
       genre: req.query.genre,
       page: req.query.page || 1
     });
+
     res.json(data);
+
   } catch (err) {
     console.error('CATALOG:', err.message);
-    res.status(502).json({ success: false, error: err.message });
+
+    res.status(502).json({
+      success: false,
+      error: err.message
+    });
   }
 });
 
-/* Roku -> Railway -> NSR genres */
+
+/* =========================
+   GENRES
+========================= */
+
 app.get('/genres', async (_, res) => {
   try {
-    res.json(await apiGet('/content/genres'));
+    const data = await apiGet('/content/genres');
+
+    res.json(data);
+
   } catch (err) {
     console.error('GENRES:', err.message);
-    res.status(502).json({ success: false, error: err.message });
+
+    res.status(502).json({
+      success: false,
+      error: err.message
+    });
   }
 });
 
-/* Content info, useful for posters/title/year and server metadata */
-app.get('/info/:slug(*)', async (req, res) => {
-  try {
-    const data = await apiGet(`/content/info/${encodeURIComponent(req.params.slug)}`, {
-      type: req.query.type || 'movie',
-      provider: req.query.provider
+
+/* =========================
+   INFO
+   /info?slug=20200/the-batman&type=movie
+========================= */
+
+app.get('/info', async (req, res) => {
+  const slug = req.query.slug;
+  const type = req.query.type || 'movie';
+  const provider = req.query.provider;
+
+  if (!slug) {
+    return res.status(400).json({
+      success: false,
+      error: 'Falta slug'
     });
+  }
+
+  try {
+    const data = await apiGet(
+      `/content/info/${encodeURIComponent(slug)}`,
+      {
+        type,
+        provider
+      }
+    );
+
     res.json(data);
+
   } catch (err) {
     console.error('INFO:', err.message);
-    res.status(502).json({ success: false, error: err.message });
+
+    res.status(502).json({
+      success: false,
+      error: err.message
+    });
   }
 });
 
-/* Return the available servers without resolving them. */
+
+/* =========================
+   SERVERS
+   /servers?slug=20200/the-batman&type=movie
+========================= */
+
 app.get('/servers', async (req, res) => {
   const slug = req.query.slug;
-  if (!slug) return res.status(400).json({ success: false, error: 'Falta slug' });
+  const type = req.query.type || 'movie';
+  const provider = req.query.provider;
+
+  if (!slug) {
+    return res.status(400).json({
+      success: false,
+      error: 'Falta slug'
+    });
+  }
 
   try {
-    const data = await apiGet('/content/info/' + encodeURIComponent(slug), {
-      type: req.query.type || 'movie',
-      provider: req.query.provider
-    });
+    const data = await apiGet(
+      `/content/info/${encodeURIComponent(slug)}`,
+      {
+        type,
+        provider
+      }
+    );
 
     const info = data.data || {};
-    const servers = Array.isArray(info.servers) ? info.servers : [];
+
+    const servers = Array.isArray(info.servers)
+      ? info.servers
+      : [];
 
     res.json({
       success: true,
-      title: info.title,
-      slug,
-      servers: servers.map((s, i) => ({
-        index: i,
-        name: s.name || s.server || `Servidor ${i + 1}`,
-        server: s.server || s.name || `server-${i + 1}`,
-        embedUrl: s.embedUrl || null
+
+      title: info.title || null,
+
+      slug: slug,
+
+      type: info.type || type,
+
+      servers: servers.map((server, index) => ({
+        index: index,
+
+        name:
+          server.name ||
+          server.server ||
+          `Servidor ${index + 1}`,
+
+        server:
+          server.server ||
+          server.name ||
+          `server-${index + 1}`,
+
+        embedUrl:
+          server.embedUrl || null
       }))
     });
+
   } catch (err) {
     console.error('SERVERS:', err.message);
-    res.status(502).json({ success: false, error: err.message });
+
+    res.status(502).json({
+      success: false,
+      error: err.message
+    });
   }
 });
 
-/*
-  Resolve one server by index. If server is omitted, try all servers
-  and use the first one that returns a playUrl.
-*/
+
+/* =========================
+   RESOLVE SLUG
+========================= */
+
 app.get('/resolve-slug', async (req, res) => {
   const slug = req.query.slug;
   const type = req.query.type || 'movie';
   const provider = req.query.provider;
-  const requestedIndex =
-    req.query.server === undefined ? null : Number(req.query.server);
+
+  let requestedIndex = null;
+
+  if (
+    req.query.server !== undefined &&
+    req.query.server !== ''
+  ) {
+    requestedIndex = Number(req.query.server);
+
+    if (!Number.isInteger(requestedIndex)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Servidor inválido'
+      });
+    }
+  }
 
   if (!slug) {
-    return res.status(400).json({ success: false, error: 'Falta slug' });
+    return res.status(400).json({
+      success: false,
+      error: 'Falta slug'
+    });
   }
 
   try {
     const infoResponse = await apiGet(
       `/content/info/${encodeURIComponent(slug)}`,
-      { type, provider }
+      {
+        type,
+        provider
+      }
     );
 
     const data = infoResponse.data;
+
     if (!data) {
       return res.status(404).json({
         success: false,
@@ -165,53 +320,123 @@ app.get('/resolve-slug', async (req, res) => {
       });
     }
 
-    let servers = Array.isArray(data.servers) ? data.servers : [];
+    const allServers = Array.isArray(data.servers)
+      ? data.servers
+      : [];
 
-    if (requestedIndex !== null && Number.isInteger(requestedIndex)) {
-      servers = servers.filter((_, i) => i === requestedIndex);
-    }
-
-    if (!servers.length) {
+    if (!allServers.length) {
       return res.status(404).json({
         success: false,
         error: 'No se encontraron servidores de reproducción'
       });
     }
 
+    let servers = allServers;
+
+    if (
+      requestedIndex !== null &&
+      requestedIndex >= 0 &&
+      requestedIndex < allServers.length
+    ) {
+      servers = [
+        allServers[requestedIndex]
+      ];
+    }
+
     for (const server of servers) {
-      if (!valid(server.embedUrl)) continue;
+
+      if (!valid(server.embedUrl)) {
+        continue;
+      }
 
       try {
-        const resolved = await apiGet('/content/resolve', {
-          url: server.embedUrl
-        });
+        console.log(
+          `Resolviendo servidor: ${
+            server.name ||
+            server.server ||
+            'desconocido'
+          }`
+        );
+
+        const resolved = await apiGet(
+          '/content/resolve',
+          {
+            url: server.embedUrl
+          }
+        );
 
         const result = resolved.data;
-        if (result && result.playUrl) {
+
+        if (
+          result &&
+          result.playUrl
+        ) {
+
+          const originalIndex =
+            allServers.indexOf(server);
+
           return res.json({
             success: true,
-            title: data.title,
-            year: data.year || data.releaseYear || null,
-            type: data.type,
-            provider: data.provider,
-            server: server.name || server.server,
-            serverIndex: data.servers.indexOf(server),
-            playUrl: result.playUrl,
+
+            title: data.title || null,
+
+            year:
+              data.year ||
+              data.releaseYear ||
+              null,
+
+            type:
+              data.type ||
+              type,
+
+            provider:
+              data.provider ||
+              provider ||
+              null,
+
+            server:
+              server.name ||
+              server.server ||
+              `Servidor ${originalIndex + 1}`,
+
+            serverIndex:
+              originalIndex,
+
+            playUrl:
+              result.playUrl,
+
             typeUrl: 'hls'
           });
         }
+
       } catch (err) {
-        console.log(`No se pudo resolver ${server.name || server.server}: ${err.message}`);
+
+        console.log(
+          `No se pudo resolver ${
+            server.name ||
+            server.server ||
+            'servidor'
+          }: ${err.message}`
+        );
       }
     }
 
-    res.status(404).json({
+    return res.status(404).json({
       success: false,
-      error: 'No se pudo resolver el servidor seleccionado'
+      error:
+        requestedIndex !== null
+          ? 'No se pudo resolver el servidor seleccionado'
+          : 'No se pudo resolver ningún servidor'
     });
+
   } catch (err) {
-    console.error('RESOLVE:', err.message);
-    res.status(502).json({
+
+    console.error(
+      'RESOLVE-SLUG:',
+      err.message
+    );
+
+    return res.status(502).json({
       success: false,
       error: 'Error consultando la API',
       detail: err.message
@@ -219,17 +444,36 @@ app.get('/resolve-slug', async (req, res) => {
   }
 });
 
+
+/* =========================
+   RESOLVE DIRECT
+========================= */
+
 app.get('/resolve', async (req, res) => {
   const target = req.query.url;
+
   if (!valid(target)) {
-    return res.status(400).json({ success: false, error: 'URL inválida' });
+    return res.status(400).json({
+      success: false,
+      error: 'URL inválida'
+    });
   }
 
   try {
-    const result = await apiGet('/content/resolve', { url: target });
+
+    const result = await apiGet(
+      '/content/resolve',
+      {
+        url: target
+      }
+    );
+
     const data = result.data;
 
-    if (!data || !data.playUrl) {
+    if (
+      !data ||
+      !data.playUrl
+    ) {
       return res.status(404).json({
         success: false,
         error: 'La API no devolvió playUrl'
@@ -238,20 +482,46 @@ app.get('/resolve', async (req, res) => {
 
     res.json({
       success: true,
-      embedUrl: data.embedUrl,
-      playUrl: data.playUrl,
+
+      embedUrl:
+        data.embedUrl ||
+        target,
+
+      playUrl:
+        data.playUrl,
+
       type: 'hls'
     });
+
   } catch (err) {
-    console.error('RESOLVE DIRECT:', err.message);
+
+    console.error(
+      'RESOLVE DIRECT:',
+      err.message
+    );
+
     res.status(502).json({
       success: false,
-      error: 'No se pudo resolver la fuente',
-      detail: err.message
+      error:
+        'No se pudo resolver la fuente',
+
+      detail:
+        err.message
     });
   }
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Resolver escuchando en ${PORT}`);
-});
+
+/* =========================
+   START SERVER
+========================= */
+
+app.listen(
+  PORT,
+  '0.0.0.0',
+  () => {
+    console.log(
+      `Resolver escuchando en ${PORT}`
+    );
+  }
+);

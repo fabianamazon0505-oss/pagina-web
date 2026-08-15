@@ -1,4 +1,3 @@
-```js
 const express = require('express');
 
 const app = express();
@@ -38,14 +37,19 @@ async function apiGet(path, params = {}) {
   const text = await response.text();
 
   let data;
+
   try {
     data = JSON.parse(text);
   } catch {
-    throw new Error(`Respuesta inválida de la API: ${text.slice(0, 300)}`);
+    throw new Error(
+      `Respuesta inválida de la API: ${text.slice(0, 300)}`
+    );
   }
 
   if (!response.ok || data.success === false) {
-    throw new Error(data.error || `API HTTP ${response.status}`);
+    throw new Error(
+      data.error || `API HTTP ${response.status}`
+    );
   }
 
   return data;
@@ -85,10 +89,12 @@ app.get('/resolve-slug', async (req, res) => {
   }
 
   try {
-    // 1. Obtener información y servidores
     const info = await apiGet(
       `/content/info/${encodeURIComponent(slug)}`,
-      { type, provider }
+      {
+        type,
+        provider
+      }
     );
 
     const data = info.data;
@@ -109,9 +115,10 @@ app.get('/resolve-slug', async (req, res) => {
       });
     }
 
-    // 2. Intentar resolver los embeds disponibles
     for (const server of servers) {
-      if (!valid(server.embedUrl)) continue;
+      if (!valid(server.embedUrl)) {
+        continue;
+      }
 
       try {
         const resolved = await apiGet('/content/resolve', {
@@ -120,7 +127,7 @@ app.get('/resolve-slug', async (req, res) => {
 
         const result = resolved.data;
 
-        if (result?.playUrl) {
+        if (result && result.playUrl) {
           return res.json({
             success: true,
             title: data.title,
@@ -143,7 +150,7 @@ app.get('/resolve-slug', async (req, res) => {
     return res.status(404).json({
       success: false,
       error: 'No se pudo resolver ningún servidor',
-      servers: servers.map(s => ({
+      servers: servers.map((s) => ({
         name: s.name,
         server: s.server
       }))
@@ -183,14 +190,14 @@ app.get('/resolve', async (req, res) => {
 
     const data = result.data;
 
-    if (!data?.playUrl) {
+    if (!data || !data.playUrl) {
       return res.status(404).json({
         success: false,
         error: 'La API no devolvió playUrl'
       });
     }
 
-    res.json({
+    return res.json({
       success: true,
       embedUrl: data.embedUrl,
       url: data.playUrl,
@@ -199,7 +206,9 @@ app.get('/resolve', async (req, res) => {
     });
 
   } catch (err) {
-    res.status(502).json({
+    console.error(err);
+
+    return res.status(502).json({
       success: false,
       error: 'No se pudo resolver la fuente',
       detail: err.message
@@ -210,4 +219,3 @@ app.get('/resolve', async (req, res) => {
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Resolver escuchando en ${PORT}`);
 });
-```
